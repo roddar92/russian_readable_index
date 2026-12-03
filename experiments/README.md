@@ -1,1 +1,1 @@
-Experiments with clasdifiers
+Experiments with classifiers
