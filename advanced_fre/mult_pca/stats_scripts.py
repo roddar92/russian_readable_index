@@ -53,48 +53,51 @@ def harmonic_mean_multi(df, cols):
 
 
 def apply_arithmetic_mean(df, score_cols):
+    """Вычисляет простое среднее арифметическое по заданным компонентам удобочитаемости."""
+    return df[score_cols].to_numpy(dtype=float).mean(axis=1)
+
+
+import numpy as np
+
+def apply_geometric_exponential_penalty(
+    df,
+    score_cols,
+    thresholds=None,
+    weights=None,
+    alpha=1.0,
+    weighted_penalty=True,
+):
     """Применяет экспоненциальный штраф через среднее геометрическое
     к композитному индексу удобочитаемости, если любой из компонентов падает ниже порога.
     """
-    k = len(score_cols)
-    base_average = 0
+    X = df[score_cols].to_numpy(dtype=float)
+    k = X.shape[1]
 
-    for col in score_cols:
-        score = df[col].values
-        base_average += score
+    # Формируем векторы порогов и нормированных весов
+    thresh_arr = (
+        np.full(k, 25.0)
+        if thresholds is None
+        else np.array([thresholds[col] for col in score_cols], dtype=float)
+    )
+    w_arr = (
+        np.full(k, 1.0 / k)
+        if weights is None
+        else np.array([weights[col] for col in score_cols], dtype=float)
+    )
+    w_arr = w_arr / w_arr.sum()
 
-    return base_average / k
+    # 1. Взвешенное базовое среднее
+    base_average = np.sum(X * w_arr, axis=1)
 
+    # 2. Векторизованный расчёт индивидуальных штрафов
+    deficit = np.maximum(0.0, 1.0 - (X / thresh_arr))
+    log_penalties = -alpha * (deficit ** 2)  # сразу считаем ln(pen), чтобы не делать exp -> log
 
-def apply_geometric_exponential_penalty(df, score_cols, thresholds=None, weights=None):
-    """Применяет экспоненциальный штраф через среднее геометрическое
-    к композитному индексу удобочитаемости, если любой из компонентов падает ниже порога.
-    """
-    k = len(score_cols)
-    if thresholds is None:
-        thresholds = {col: 25.0 for col in score_cols}
-    if weights is None:
-        weights = {col: 1.0 / k for col in score_cols}
-
-    penalties = []
-    base_average = np.zeros(len(df), dtype=float)
-
-    for col in score_cols:
-        score = df[col].values
-        thresh = thresholds[col]
-        w = weights[col]
-
-        # Индивидуальный штраф за падение показателя ниже порога
-        pen = np.where(
-            score < thresh,
-            np.exp(-((1.0 - (score / thresh)) ** 2)),
-            1.0,
-        )
-        penalties.append(pen)
-        base_average += w * score
-
-    # Общий штраф как среднее геометрическое всех K коэффициентов (корень K-й степени)
-    total_penalty = np.prod(penalties, axis=0) ** (1.0 / k)
+    # 3. Общий штраф (взвешенное или равновзвешенное среднее геометрическое)
+    if weighted_penalty:
+        total_penalty = np.exp(np.sum(log_penalties * w_arr, axis=1))
+    else:
+        total_penalty = np.exp(np.mean(log_penalties, axis=1))
 
     return base_average * total_penalty
 
