@@ -287,23 +287,23 @@ def plot_models_violin_by_median(
     return fig, ax
 
 
-def plot_all_pca_poles(pca_models, pca_features_used, df, fre_col="fre_oborneva", top_n=8):
-    """Строит сетку 2x2 с горизонтальными barplot весов и полюсами для всех PCA-групп."""
+def plot_all_poles(models, features_used, df, fre_col="fre_oborneva", top_n=8, save_path="all_fa_poles_comparison.png"):
+    """Строит сетку с горизонтальными barplot факторных нагрузок/весов и полюсами для всех групп."""
     sns.set_theme(style="whitegrid")
-    group_names = list(pca_models.keys())
+    group_names = list(models.keys())
     n_groups = len(group_names)
 
     ncols = 2
     nrows = (n_groups + 1) // 2
     fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=(16, 6.5 * nrows), dpi=150)
-    axes = axes.flatten()
+    axes = np.array(axes).flatten()
 
     for idx, group_name in enumerate(group_names):
         ax = axes[idx]
-        pca = pca_models[group_name]
-        cols = pca_features_used[group_name]
+        model = models[group_name]
+        cols = features_used[group_name]
 
-        weights = pd.Series(pca.components_[0], index=cols)
+        weights = pd.Series(model.components_[0], index=cols)
         top_pos = weights[weights > 0].sort_values(ascending=False).head(top_n)
         top_neg = weights[weights < 0].sort_values(ascending=True).head(top_n)
 
@@ -312,13 +312,18 @@ def plot_all_pca_poles(pca_models, pca_features_used, df, fre_col="fre_oborneva"
         df_plot = df_plot.reset_index().drop_duplicates(subset=["Feature"])
         df_plot = df_plot.sort_values(by="Weight", ascending=False).reset_index(drop=True)
 
-        colors = ["#2ecc71" if w > 0 else "#e74c3c" for w in df_plot["Weight"]]
+        palette = {
+            feat: "#2ecc71" if w > 0 else "#e74c3c"
+            for feat, w in zip(df_plot["Feature"], df_plot["Weight"])
+        }
 
         sns.barplot(
             x="Weight",
             y="Feature",
+            hue="Feature",
             data=df_plot,
-            palette=colors,
+            palette=palette,
+            legend=False,
             ax=ax,
         )
 
@@ -343,16 +348,23 @@ def plot_all_pca_poles(pca_models, pca_features_used, df, fre_col="fre_oborneva"
             )
 
         r_val, _ = pearsonr(df[group_name], df[fre_col])
-        var_exp = pca.explained_variance_ratio_[0]
+
+        # Универсальная проверка: PCA или FactorAnalysis
+        if hasattr(model, "explained_variance_ratio_"):
+            var_exp = model.explained_variance_ratio_[0]
+            label_prefix = "Компонента 1"
+        else:
+            var_exp = np.mean(model.components_[0] ** 2)
+            label_prefix = "Фактор 1 (общ. дисперсия)"
 
         ax.set_title(
-            f"{group_name}\n(Дисперсия: {var_exp:.1%} | r с Оборневой: {r_val:+.2f})",
+            f"{group_name}\n({label_prefix}: {var_exp:.1%} | r с Оборневой: {r_val:+.2f})",
             fontsize=12,
             pad=12,
             weight="bold",
             color="#2c3e50",
         )
-        ax.set_xlabel("Вес признака в компоненте", fontsize=10)
+        ax.set_xlabel("Нагрузка / вес признака", fontsize=10)
         ax.set_ylabel("")
         ax.axvline(0, color="#7f8c8d", linestyle="--", linewidth=1)
         ax.set_xlim(-max_w * 1.32, max_w * 1.32)
@@ -383,23 +395,31 @@ def plot_all_pca_poles(pca_models, pca_features_used, df, fre_col="fre_oborneva"
             bbox=dict(facecolor="white", alpha=0.9, edgecolor="#e74c3c", boxstyle="round,pad=0.35"),
         )
 
-    # Скрываем пустые подграфики, если групп нечётное число
     for j in range(n_groups, len(axes)):
         axes[j].axis("off")
 
     plt.tight_layout()
-    plt.savefig("all_pca_poles_comparison.png", bbox_inches="tight")
+    plt.savefig(save_path, bbox_inches="tight")
     plt.show()
     
     
-def plot_dispute_radar(df_cleaned, sample_ids, custom_labels=None):
-    """Строит лепестковую диаграмму по 5 компонентам удобочитаемости без наложения легенды."""
+def plot_dispute_radar(
+    df_cleaned,
+    sample_ids,
+    custom_labels=None,
+    prefix=None,
+    save_path="dispute_texts_radar.png",
+):
+    """Строит лепестковую диаграмму по 5 компонентам удобочитаемости для любых моделей (FA/PCA)."""
+    if prefix is None:
+        prefix = "fa" if "fa_lexical_norm" in df_cleaned.columns else "pca"
+
     cols = [
         "fre_norm",
-        "pca_lexical_norm",
-        "pca_verbal_norm",
-        "pca_tree_depth_norm",
-        "pca_subordination_norm",
+        f"{prefix}_lexical_norm",
+        f"{prefix}_verbal_norm",
+        f"{prefix}_tree_depth_norm",
+        f"{prefix}_subordination_norm",
     ]
     axis_labels = [
         "Поверхностная\nчитаемость (FRE)",
@@ -409,6 +429,12 @@ def plot_dispute_radar(df_cleaned, sample_ids, custom_labels=None):
         "Простота связи\nи придаточных",
     ]
 
+    # Ищем колонку итогового индекса для дефолтной подписи в легенде
+    index_col = next(
+        (c for c in ["readability_index", "final_readability_index", "readability_harmonic"] if c in df_cleaned.columns),
+        None,
+    )
+
     num_vars = len(cols)
     angles = np.linspace(0, 2 * np.pi, num_vars, endpoint=False).tolist()
     angles += angles[:1]
@@ -416,18 +442,20 @@ def plot_dispute_radar(df_cleaned, sample_ids, custom_labels=None):
     plt.rcParams["font.sans-serif"] = "DejaVu Sans"
     fig, ax = plt.subplots(figsize=(9, 8.5), subplot_kw=dict(polar=True), dpi=300)
 
-    palette = ["#e74c3c", "#f39c12", "#2980b9", "#16a085"]
+    palette = ["#e74c3c", "#f39c12", "#2980b9", "#16a085", "#8e44ad", "#2c3e50"]
 
     for i, text_id in enumerate(sample_ids):
         row = df_cleaned.loc[text_id]
         values = row[cols].astype(float).tolist()
         values += values[:1]
 
-        label = (
-            custom_labels[text_id]
-            if custom_labels and text_id in custom_labels
-            else f"ID {text_id} (Итог: {row['final_readability_index']:.1f})"
-        )
+        if custom_labels and text_id in custom_labels:
+            label = custom_labels[text_id]
+        elif index_col is not None:
+            label = f"ID {text_id} (Итог: {row[index_col]:.1f})"
+        else:
+            label = f"ID {text_id}"
+
         color = palette[i % len(palette)]
 
         ax.plot(angles, values, color=color, linewidth=2.3, label=label)
@@ -458,14 +486,14 @@ def plot_dispute_radar(df_cleaned, sample_ids, custom_labels=None):
     )
 
     ax.set_title(
-        "Многомерные профили «спорных» текстов по уровням языка\n(0 — максимально сложно, 100 — максимально просто)",
+        f"Многомерные профили «спорных» текстов ({prefix.upper()})\n(0 — максимально сложно, 100 — максимально просто)",
         fontsize=12.5,
         weight="bold",
         color="#2c3e50",
         pad=32,
     )
 
-    # Выносим легенду строго вниз под диаграмму, чтобы она никогда не пересекалась с кругом
+    # Выносим легенду строго вниз под диаграмму
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.10),
@@ -476,7 +504,7 @@ def plot_dispute_radar(df_cleaned, sample_ids, custom_labels=None):
         fontsize=9.5,
     )
 
-    plt.savefig("dispute_texts_radar.png", bbox_inches="tight", dpi=300)
+    plt.savefig(save_path, bbox_inches="tight", dpi=300)
     plt.show()
 
 
